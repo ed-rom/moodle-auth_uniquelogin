@@ -44,62 +44,8 @@ class auth_plugin_uniquelogin extends auth_plugin_base {
      * @return bool Setup sucess
      */
     protected function init() {
-        //Set sessions table according to Moodle version.
-        if ($this->uniquelogin_is_version_1_9_x()) {
-            $this->sessionstable = 'sessions2';
-        } else {
-            $this->sessionstable = 'sessions';
-        }
-    }
-
-    /**
-     * Return true if Moodle version is 1.9.x.
-     *
-     * @return bool True if Moodle version is 1.9.x.
-     */
-    protected function uniquelogin_is_version_1_9_x() {
-        global $CFG;
-        return substr($CFG->release,0,3) == '1.9';
-    }
-
-    /**
-     * Return true if Moodle version is 2.x.x.
-     *
-     * @return bool True if Moodle version is 2.x.x.
-     */
-    protected function uniquelogin_is_version_2_x_x() {
-        global $CFG;
-        return substr($CFG->release,0,2) == '2.';
-    }
-	
-    /**
-    * Return true if Moodle version is 3.x.x.
-    *
-    * @return bool True if Moodle version is 3.x.x.
-    */
-    protected function uniquelogin_is_version_3_x_x() {
-        global $CFG;
-        return substr($CFG->release,0,2) == '3.';
-    }
-	
-	/**
-    * Return true if Moodle version is 4.x.x.
-    *
-    * @return bool True if Moodle version is 4.x.x.
-    */
-    protected function uniquelogin_is_version_4_x_x() {
-        global $CFG;
-        return substr($CFG->release,0,2) == '4.';
-    }
-
-	/**
-     * Return true if Moodle version is > 2.6.x.
-     *
-     * @return bool True if Moodle version is 2.6.x.
-     */
-    protected function uniquelogin_is_big_version_2_6_x() {
-        global $CFG;
-        return substr($CFG->release,2,1) >= 6;
+        // Sessions table name since Moodle 2.0.
+        $this->sessionstable = 'sessions';
     }
 
     /**
@@ -133,84 +79,53 @@ class auth_plugin_uniquelogin extends auth_plugin_base {
      * @param $userid
      * @return bool Always returns true.
      */
-    protected function uniquelogin_logout_user($userid,$user) {
-    	global $USER,$SESSION;
-        if ($this->uniquelogin_is_version_1_9_x()) {
-            $sessionsindatabase = get_recordset('sessions2');
-            $sessions = array();
-            while ($row = rs_fetch_next_record($sessionsindatabase)) {
-                $sessiondata = adodb_unserialize(urldecode($row->sessdata));
-                $sessions[$sessiondata['USER']->id][] = $row->sesskey;
-            }
-            if (!array_key_exists($userid, $sessions) || is_null($sessions[$userid])) {
+    protected function uniquelogin_logout_user($userid, $user) {
+        global $DB, $CFG;
+
+        // Skip administrators if not enabled.
+        if (isset($CFG->auth_uniquelogin_aplly_to_admin) && $CFG->auth_uniquelogin_aplly_to_admin == 0) {
+            if (has_capability('moodle/site:config', context_system::instance(), $user)) {
                 return true;
             }
-            
-            foreach ($sessions[$userid] as $sessionKey) {
-                $this->uniquelogin_end_dbsession_by_sesskey($sessionKey);
-            }
-        } else if($this->uniquelogin_is_version_2_x_x() || $this->uniquelogin_is_version_3_x_x() || $this->uniquelogin_is_version_4_x_x()){
-			global $DB,$CFG;
-			//If setting apply admin is ative
-			if(isset($CFG->auth_uniquelogin_aplly_to_admin) && $CFG->auth_uniquelogin_aplly_to_admin==0){
-				if (has_capability('moodle/site:config',context_system::instance(),$user) ) {
-					return true;
-				}	
-			}
-			
-			//If setting apply to teacher
-       		if(isset($CFG->auth_uniquelogin_aplly_to_teacher) &&  $CFG->auth_uniquelogin_aplly_to_teacher==0){
-       			$select = "(roleid = '2' OR roleid = '3' OR roleid = '4' ) AND userid='".$userid."'  ";
-				$aTeacher = $DB->get_records_select('role_assignments',$select);
-				if (!empty($aTeacher) && count($aTeacher)>0) {
-					return true;
-				}	
-			}
-			
-			$sessionsindatabase = $DB->get_recordset($this->sessionstable,array('userid'=>$userid));
-			
-            $sessions = array();
-			foreach ($sessionsindatabase as $row) {
-				$sessions[$row->userid][] = $row->sid;
-			}
-			
-			
-            if (!array_key_exists($userid, $sessions) || is_null($sessions[$userid])) {
-                return true;
-            }
-            
-			
-            //Is a force password
-			if(isset($_POST['newpassword1']) && $_POST['newpassword1']!=''){
-				return true;
-			}
-            
-            foreach ($sessions[$userid] as $sessionKey) {
-                $this->uniquelogin_end_dbsession_by_sesskey($sessionKey);
-            }
-		}else {
-            session_kill_user($userid);
         }
+
+        // Skip teachers (role ids 2, 3, 4) if not enabled.
+        if (isset($CFG->auth_uniquelogin_aplly_to_teacher) && $CFG->auth_uniquelogin_aplly_to_teacher == 0) {
+            $esprofesor = $DB->record_exists_select(
+                'role_assignments',
+                'roleid IN (2, 3, 4) AND userid = :userid',
+                ['userid' => $userid]
+            );
+            if ($esprofesor) {
+                return true;
+            }
+        }
+
+        // Do not kill sessions during a forced password change.
+        if (isset($_POST['newpassword1']) && $_POST['newpassword1'] != '') {
+            return true;
+        }
+
+        // Kill previous sessions; the new one is not yet bound to the user.
+        \core\session\manager::kill_user_sessions($userid);
+
         return true;
     }
 
     /**
      * This method ends a database session using the sesskey.
      *
-     * @param $sessionKey
-     * @return unknown_type
-     * @deprecated Moodle 2.0. Please do not call this function any more.
+     * Kept for backward compatibility; no longer used by this plugin.
+     *
+     * @param string $sessionKey
+     * @return void
      */
     protected function uniquelogin_end_dbsession_by_sesskey($sessionKey) {
-		if ($this->uniquelogin_is_version_1_9_x()) {
-			delete_records_select($this->sessionstable, "sesskey='".$sessionKey."'");
-		}else{
-			global $DB;
-			$DB->delete_records_select($this->sessionstable, "sid='".$sessionKey."'");
-		}
-        
+        global $DB;
+
+        $DB->delete_records($this->sessionstable, ['sid' => $sessionKey]);
     }
-    
+
 	public function has_config() {return true;}
 
 }
